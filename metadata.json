@@ -1,0 +1,6 @@
+{
+  "name": "FURQUAN AI",
+  "description": "Autonomous multilingual personal AI agent and digital workspace for holographic chat, voice, agentic planning, full-stack coding, and website building.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

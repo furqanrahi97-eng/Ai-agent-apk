@@ -1,0 +1,386 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userRootExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && (!('photoURL' in data) || isValidString(data.photoURL, 0, 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateSettings(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'preferredMode', 'preferredLanguage', 'defaultModel',
+          'voiceAutoSpeak', 'memoryEnabled', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'preferredMode', 'preferredLanguage', 'defaultModel',
+          'voiceAutoSpeak', 'voiceName', 'memoryEnabled', 'avatarStyle', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && (!('email' in data) || isValidString(data.email, 0, 200))
+        && data.preferredMode in ['chat', 'assist', 'agent']
+        && data.preferredLanguage in ['auto', 'en', 'hi', 'hinglish']
+        && isValidString(data.defaultModel, 1, 80)
+        && data.voiceAutoSpeak is bool
+        && (!('voiceName' in data) || isValidString(data.voiceName, 0, 40))
+        && data.memoryEnabled is bool
+        && (!('avatarStyle' in data) || data.avatarStyle in ['orbital', 'neural', 'prisma'])
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatThread(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'language', 'model', 'mode', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'title', 'language', 'model', 'mode', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.title, 1, 160)
+        && data.language in ['auto', 'en', 'hi', 'hinglish']
+        && isValidString(data.model, 1, 80)
+        && data.mode in ['chat', 'assist', 'agent']
+        && data.messageCount is int
+        && data.messageCount >= 0
+        && data.messageCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, threadId) {
+      return data.keys().hasAll(['uid', 'threadId', 'role', 'content', 'model', 'mode', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'threadId', 'role', 'content', 'model', 'mode', 'sources', 'createdAt'])
+        && data.uid == userId
+        && data.threadId == threadId
+        && isValidId(data.uid)
+        && isValidId(data.threadId)
+        && data.role in ['user', 'assistant', 'system']
+        && isValidString(data.content, 1, 32000)
+        && isValidString(data.model, 1, 80)
+        && data.mode in ['chat', 'assist', 'agent']
+        && (!('sources' in data) || (data.sources is list && data.sources.size() <= 15 && (data.sources.size() == 0 || data.sources[0] is map)))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAgentTask(data, userId) {
+      return data.keys().hasAll(['uid', 'goal', 'mode', 'status', 'currentStage', 'steps', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'goal', 'mode', 'status', 'currentStage', 'steps', 'linkedProjectId', 'reportSummary', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.goal, 1, 1000)
+        && data.mode in ['chat', 'assist', 'agent']
+        && data.status in ['planning', 'awaiting_approval', 'running', 'completed', 'error']
+        && isValidString(data.currentStage, 1, 200)
+        && data.steps is list
+        && data.steps.size() >= 1
+        && data.steps.size() <= 15
+        && data.steps[0] is map
+        && (!('linkedProjectId' in data) || isValidString(data.linkedProjectId, 0, 128))
+        && (!('reportSummary' in data) || isValidString(data.reportSummary, 0, 8000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceProject(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'kind', 'framework', 'entryFile', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'kind', 'framework', 'description', 'entryFile', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.name, 1, 120)
+        && data.kind in ['coding', 'website']
+        && data.framework in ['html', 'react', 'typescript', 'javascript', 'python', 'node', 'multi']
+        && (!('description' in data) || isValidString(data.description, 0, 600))
+        && isValidString(data.entryFile, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectFile(data, userId, projectId) {
+      return data.keys().hasAll(['uid', 'projectId', 'path', 'language', 'content', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'projectId', 'path', 'language', 'content', 'backupContent', 'updatedAt'])
+        && data.uid == userId
+        && data.projectId == projectId
+        && isValidId(data.uid)
+        && isValidId(data.projectId)
+        && isValidString(data.path, 1, 180)
+        && isValidString(data.language, 1, 40)
+        && isValidString(data.content, 0, 150000)
+        && (!('backupContent' in data) || isValidString(data.backupContent, 0, 150000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasAll(['uid', 'category', 'key', 'value', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'category', 'key', 'value', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.category in ['preference', 'language', 'project', 'workflow', 'context']
+        && isValidString(data.key, 1, 100)
+        && isValidString(data.value, 1, 1200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminderTask(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'scheduleType', 'dueAt', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'title', 'scheduleType', 'dueAt', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.title, 1, 200)
+        && data.scheduleType in ['once', 'daily', 'weekly']
+        && isValidString(data.dueAt, 1, 64)
+        && data.status in ['pending', 'completed']
+        && (!('notes' in data) || isValidString(data.notes, 0, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data, userId) {
+      return data.keys().hasAll(['uid', 'action', 'module', 'detail', 'status', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'action', 'module', 'detail', 'status', 'createdAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.action, 1, 120)
+        && isValidString(data.module, 1, 60)
+        && isValidString(data.detail, 0, 500)
+        && data.status in ['success', 'warning', 'error', 'blocked']
+        && data.createdAt is timestamp;
+    }
+
+    // Collection Match Blocks
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'settings' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isOwner(userId)
+          && isValidPrivateSettings(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isOwner(userId)
+          && isValidPrivateSettings(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'preferredMode', 'preferredLanguage', 'defaultModel',
+            'voiceAutoSpeak', 'voiceName', 'memoryEnabled', 'avatarStyle', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(docId) && docId == 'settings' && isOwner(userId);
+      }
+
+      match /threads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidChatThread(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidChatThread(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'language', 'model', 'mode', 'messageCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, threadId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/threads/$(threadId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /agentTasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(taskId)
+          && isOwner(userId)
+          && isValidAgentTask(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(taskId)
+          && isOwner(userId)
+          && existing().status != 'completed'
+          && isValidAgentTask(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentStage', 'steps', 'linkedProjectId', 'reportSummary', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && isValidWorkspaceProject(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && isValidWorkspaceProject(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'framework', 'description', 'entryFile', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+
+        match /files/{fileId} {
+          allow get: if isValidId(userId) && isValidId(projectId) && isValidId(fileId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(projectId)
+            && isValidId(fileId)
+            && isOwner(userId)
+            && isValidProjectFile(incoming(), userId, projectId)
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+          allow update: if isValidId(userId)
+            && isValidId(projectId)
+            && isValidId(fileId)
+            && isOwner(userId)
+            && isValidProjectFile(incoming(), userId, projectId)
+            && incoming().uid == existing().uid
+            && incoming().projectId == existing().projectId
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['path', 'language', 'content', 'backupContent', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(projectId) && isValidId(fileId) && isOwner(userId);
+        }
+      }
+
+      match /memory/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'key', 'value', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(reminderId)
+          && isOwner(userId)
+          && isValidReminderTask(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userRootExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(reminderId)
+          && isOwner(userId)
+          && isValidReminderTask(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'scheduleType', 'dueAt', 'status', 'notes', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+      }
+
+      match /activityLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidActivityLog(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userRootExists(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+      }
+    }
+  }
+}
